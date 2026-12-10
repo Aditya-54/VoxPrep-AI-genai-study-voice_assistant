@@ -6,6 +6,7 @@ from grader import AnswerGrader
 from voice import VoiceManager
 import db
 import dashboard
+from llm import SHORT_ANSWER_MAX_TOKENS, model_options
 
 # Set up logging
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
@@ -57,7 +58,8 @@ Response:"""
                 model=self.question_gen.model_name,
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.3,
-                max_tokens=60
+                max_tokens=SHORT_ANSWER_MAX_TOKENS,
+                **model_options(self.question_gen.model_name)
             )
             resp_text = response.choices[0].message.content.strip()
             

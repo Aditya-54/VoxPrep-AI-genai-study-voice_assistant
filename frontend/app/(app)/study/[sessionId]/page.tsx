@@ -45,7 +45,7 @@ export default function ActiveStudySessionPage() {
   } = useQuizSession(sessionId, mode, session?.topic);
 
   const recorder = useVoiceRecorder();
-  const { isSpeaking, speak } = useAudioPlayback();
+  const { isSpeaking, speak, rate, setRate } = useAudioPlayback();
   const [textAnswer, setTextAnswer] = useState("");
   const lastSpokenRef = useRef<string | null>(null);
 
@@ -164,6 +164,8 @@ export default function ActiveStudySessionPage() {
               metadata={activeQuestion.source_metadata}
               isSpeaking={isSpeaking}
               onSpeak={() => speak(activeQuestion.question ?? "")}
+              rate={rate}
+              onRateChange={setRate}
             />
 
             {followUp && (

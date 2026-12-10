@@ -15,6 +15,7 @@ import db
 import doc_parser
 import question_gen
 import grader
+from llm import model_options
 from routers import chat as chat_router
 from routers import quiz as quiz_router
 
@@ -144,19 +145,19 @@ def index_note_in_chroma(note_id: int, title: str, content: str, topic: str):
 class GradeRequest(BaseModel):
     question_dict: dict
     user_answer: str
-    session_id: int = None
+    session_id: int | None = None
 
 
 class NoteRequest(BaseModel):
     title: str
     content: str
     topic: str
-    note_id: int = None
+    note_id: int | None = None
 
 
 class QueryRequest(BaseModel):
     query: str
-    session_id: int = None
+    session_id: int | None = None
 
 
 class VagueRequest(BaseModel):
@@ -426,7 +427,8 @@ Academic Answer:"""
         response = q_generator.groq_client.chat.completions.create(
             model=q_generator.model_name,
             messages=[{"role": "user", "content": prompt}],
-            temperature=0.3
+            temperature=0.3,
+            **model_options(q_generator.model_name)
         )
         answer = response.choices[0].message.content.strip()
         if payload.session_id is not None:

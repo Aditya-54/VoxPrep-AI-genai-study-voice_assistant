@@ -12,9 +12,15 @@ async function handleResponse<T>(res: Response): Promise<T> {
     let detail = res.statusText;
     try {
       const body = await res.json();
-      detail = body.detail || body.message || detail;
+      // FastAPI validation errors (422) return `detail` as a list of objects.
+      detail = Array.isArray(body.detail)
+        ? body.detail.map((d: { msg?: string }) => d.msg ?? "Invalid request").join("; ")
+        : body.detail || body.message || detail;
     } catch {
-      // response had no JSON body
+      // No JSON body on a 5xx usually means the dev proxy could not reach the backend.
+      if (res.status >= 500) {
+        detail = "Backend error. Check that the backend is running on port 8000.";
+      }
     }
     throw new ApiError(detail, res.status);
   }

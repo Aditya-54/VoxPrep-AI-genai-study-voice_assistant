@@ -5,6 +5,8 @@ import logging
 from dotenv import load_dotenv
 from groq import Groq
 
+from llm import DEFAULT_GROQ_MODEL, model_options
+
 # Set up logging
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -12,8 +14,6 @@ logger = logging.getLogger(__name__)
 # Load environment variables from absolute path
 script_dir = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(dotenv_path=os.path.join(script_dir, '.env'))
-
-DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
 
 
 class AnswerGrader:
@@ -97,7 +97,8 @@ Grade the student's answer and output ONLY the JSON:"""
                 model=self.model_name,
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.2, # Lower temperature for objective grading
-                response_format={"type": "json_object"} if "llama3" in self.model_name or "llama-3" in self.model_name or "mixtral" in self.model_name else None
+                response_format={"type": "json_object"} if "llama3" in self.model_name or "llama-3" in self.model_name or "mixtral" in self.model_name else None,
+                **model_options(self.model_name)
             )
             
             response_text = response.choices[0].message.content.strip()

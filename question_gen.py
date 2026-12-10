@@ -7,6 +7,8 @@ from sentence_transformers import SentenceTransformer
 import chromadb
 from groq import Groq
 
+from llm import DEFAULT_GROQ_MODEL, SHORT_ANSWER_MAX_TOKENS, model_options
+
 # Set up logging
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -19,7 +21,6 @@ load_dotenv(dotenv_path=os.path.join(script_dir, '.env'))
 VECTOR_DB_DIR = "vector_store"
 COLLECTION_NAME = "course_notes"
 EMBEDDING_MODEL_NAME = "all-MiniLM-L6-v2"
-DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
 
 
 class QuestionGenerator:
@@ -321,7 +322,8 @@ Generate the question:"""
                 model=self.model_name,
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.7,
-                max_tokens=150
+                max_tokens=SHORT_ANSWER_MAX_TOKENS,
+                **model_options(self.model_name)
             )
             question = response.choices[0].message.content.strip()
             # Strip outer quotes if the model wrapped it
@@ -365,7 +367,8 @@ Your audit response:"""
                 model=self.model_name,
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.1,  # Low temperature for deterministic evaluation
-                max_tokens=150
+                max_tokens=SHORT_ANSWER_MAX_TOKENS,
+                **model_options(self.model_name)
             )
             result_text = response.choices[0].message.content.strip()
             

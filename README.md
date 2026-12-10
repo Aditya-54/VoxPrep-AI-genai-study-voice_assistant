@@ -7,7 +7,7 @@
 [![Python Version](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue.svg)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-v0.100%2B-green.svg)](https://fastapi.tiangolo.com/)
 [![Next.js](https://img.shields.io/badge/Frontend-Next.js%2016-black.svg)](https://nextjs.org/)
-[![Groq LLM](https://img.shields.io/badge/LLM-Groq%20Llama%203.3-orange.svg)](https://groq.com/)
+[![Groq LLM](https://img.shields.io/badge/LLM-Groq%20GPT--OSS-orange.svg)](https://groq.com/)
 [![ASR Engine](https://img.shields.io/badge/ASR-Faster%20Whisper-blueviolet.svg)](https://github.com/SYSTRAN/faster-whisper)
 [![Chroma DB](https://img.shields.io/badge/VectorDB-Chroma-red.svg)](https://www.trychroma.com/)
 
@@ -69,7 +69,7 @@ copy .env.template .env
 ```
 ```env
 GROQ_API_KEY=gsk_your_groq_api_key_here
-GROQ_MODEL=llama-3.3-70b-versatile
+GROQ_MODEL=openai/gpt-oss-120b
 WHISPER_MODEL=base
 WHISPER_DEVICE=cpu
 TTS_VOICE=en-US-GuyNeural

@@ -18,6 +18,7 @@ import { createQuizSession, deleteQuizSession, getQuizSessions } from "@/lib/api
 import type { QuizMode } from "@/lib/api/types";
 
 const SMART_WEIGHTED = "__smart__";
+const SMART_WEIGHTED_LABEL = "Smart Weighted (focuses on weak areas)";
 
 export default function StudySetupPage() {
   const router = useRouter();
@@ -26,7 +27,7 @@ export default function StudySetupPage() {
   const [topic, setTopic] = useState<string>(SMART_WEIGHTED);
 
   const { data: files } = useQuery({ queryKey: ["files"], queryFn: getFiles });
-  const { data: sessions, isLoading: sessionsLoading } = useQuery({
+  const { data: sessions, isLoading: sessionsLoading, error: sessionsError } = useQuery({
     queryKey: ["quiz-sessions"],
     queryFn: getQuizSessions,
   });
@@ -73,10 +74,12 @@ export default function StudySetupPage() {
               <Label>Focus Topic</Label>
               <Select value={topic} onValueChange={(v) => setTopic(v ?? SMART_WEIGHTED)}>
                 <SelectTrigger className="w-full">
-                  <SelectValue />
+                  <SelectValue>
+                    {(value: string) => (value === SMART_WEIGHTED ? SMART_WEIGHTED_LABEL : value)}
+                  </SelectValue>
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value={SMART_WEIGHTED}>Smart Weighted (focuses on weak areas)</SelectItem>
+                  <SelectItem value={SMART_WEIGHTED}>{SMART_WEIGHTED_LABEL}</SelectItem>
                   {files?.map((f) => (
                     <SelectItem key={f.name} value={f.name}>
                       {f.name}
@@ -109,6 +112,8 @@ export default function StudySetupPage() {
                   <Skeleton key={i} className="h-14 w-full rounded-lg" />
                 ))}
               </div>
+            ) : sessionsError ? (
+              <p className="py-10 text-center text-sm text-destructive">{sessionsError.message}</p>
             ) : !sessions?.length ? (
               <p className="py-10 text-center text-sm text-muted-foreground">
                 No study sessions yet. Start one to begin building history.

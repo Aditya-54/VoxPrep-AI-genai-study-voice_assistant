@@ -11,8 +11,8 @@ router = APIRouter(prefix="/api/quiz", tags=["quiz"])
 
 class CreateQuizSessionRequest(BaseModel):
     mode: str = "text"
-    topic: str = None
-    title: str = None
+    topic: str | None = None
+    title: str | None = None
 
 
 @router.get("/sessions")
