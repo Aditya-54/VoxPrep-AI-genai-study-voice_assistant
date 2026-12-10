@@ -80,6 +80,14 @@ def init_db():
         )
     """)
 
+    # What each uploaded file is: 'notes' (the default), 'syllabus' or 'past_paper'
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS documents (
+            filename TEXT PRIMARY KEY,
+            doc_type TEXT NOT NULL DEFAULT 'notes'
+        )
+    """)
+
     # Idempotent migration: add nullable session_id FK to the existing attempts table
     cursor.execute("PRAGMA table_info(attempts)")
     existing_columns = {row[1] for row in cursor.fetchall()}
@@ -428,6 +436,34 @@ def get_accuracy_over_time() -> list[dict]:
         })
         
     return history
+
+
+# Uploaded document types
+DOC_TYPES = ("notes", "syllabus", "past_paper")
+
+
+def set_doc_type(filename: str, doc_type: str):
+    """Records what kind of document an uploaded file is."""
+    conn = get_db_connection()
+    conn.execute("INSERT OR REPLACE INTO documents (filename, doc_type) VALUES (?, ?)", (filename, doc_type))
+    conn.commit()
+    conn.close()
+
+
+def get_doc_types() -> dict[str, str]:
+    """Maps filename to document type. Files with no entry are notes."""
+    conn = get_db_connection()
+    rows = conn.execute("SELECT filename, doc_type FROM documents").fetchall()
+    conn.close()
+    return {row["filename"]: row["doc_type"] for row in rows}
+
+
+def delete_doc_type(filename: str):
+    """Forgets the type of a deleted file."""
+    conn = get_db_connection()
+    conn.execute("DELETE FROM documents WHERE filename = ?", (filename,))
+    conn.commit()
+    conn.close()
 
 
 # Note Management CRUD

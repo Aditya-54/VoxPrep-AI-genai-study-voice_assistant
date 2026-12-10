@@ -13,7 +13,7 @@ export default function LibraryPage() {
         <Card>
           <CardHeader>
             <CardTitle>Add Study Material</CardTitle>
-            <CardDescription>PDF, DOCX, and PPTX files are chunked and embedded automatically</CardDescription>
+            <CardDescription>Notes, slides, photos, spreadsheets, your syllabus, or past papers if you have them</CardDescription>
           </CardHeader>
           <CardContent>
             <FileUploadDropzone />

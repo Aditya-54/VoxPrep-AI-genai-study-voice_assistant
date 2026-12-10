@@ -1,5 +1,4 @@
 import os
-import glob
 from dotenv import load_dotenv
 from sentence_transformers import SentenceTransformer
 import chromadb
@@ -22,24 +21,19 @@ os.makedirs(VECTOR_DB_DIR, exist_ok=True)
 
 def ingest_documents():
     """
-    Extracts text from all PDFs, Word Docs (DOCX), and PowerPoint slides (PPTX)
-    in the data folder, chunks them, generates embeddings locally,
+    Extracts text from every supported document in the data folder, chunks them, generates embeddings locally,
     and stores them in the persistent Chroma DB.
     """
     print(f"Checking for supported documents in folder: '{DATA_DIR}'...")
     
-    supported_extensions = ["*.pdf", "*.docx", "*.pptx"]
-    doc_files = []
-    for ext in supported_extensions:
-        # Match case-insensitively by checking both lower and uppercase
-        doc_files.extend(glob.glob(os.path.join(DATA_DIR, ext)))
-        doc_files.extend(glob.glob(os.path.join(DATA_DIR, ext.upper())))
-        
-    # Deduplicate files
-    doc_files = list(set(doc_files))
+    doc_files = [
+        os.path.join(DATA_DIR, name)
+        for name in os.listdir(DATA_DIR)
+        if name.lower().endswith(doc_parser.SUPPORTED_EXTENSIONS)
+    ]
     
     if not doc_files:
-        print(f"\n[Warning] No study documents (.pdf, .docx, .pptx) found in '{DATA_DIR}'.")
+        print(f"\n[Warning] No study documents found in '{DATA_DIR}'.")
         print("Please place your study notes in the 'data/' folder and run ingestion.")
         return
         

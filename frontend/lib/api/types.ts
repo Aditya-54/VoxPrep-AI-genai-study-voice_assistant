@@ -1,6 +1,9 @@
+export type DocType = "notes" | "syllabus" | "past_paper";
+
 export interface FileEntry {
   name: string;
   size: number;
+  doc_type: DocType;
 }
 
 export interface SourceMetadata {

@@ -80,7 +80,7 @@ export default function StudySetupPage() {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value={SMART_WEIGHTED}>{SMART_WEIGHTED_LABEL}</SelectItem>
-                  {files?.map((f) => (
+                  {files?.filter((f) => f.doc_type === "notes").map((f) => (
                     <SelectItem key={f.name} value={f.name}>
                       {f.name}
                     </SelectItem>

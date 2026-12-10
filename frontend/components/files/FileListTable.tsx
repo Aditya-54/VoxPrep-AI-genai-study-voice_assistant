@@ -2,13 +2,18 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { FileText, Presentation, Trash2 } from "lucide-react";
+import { FileText, ImageIcon, Presentation, Sheet, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { deleteFile, getFiles } from "@/lib/api/files";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { deleteFile, DOC_TYPE_LABELS, getFiles, setFileType } from "@/lib/api/files";
+import type { DocType } from "@/lib/api/types";
 
 function fileIcon(name: string) {
-  if (name.endsWith(".pptx")) return Presentation;
+  const lower = name.toLowerCase();
+  if (lower.endsWith(".pptx")) return Presentation;
+  if (/\.(xlsx|csv)$/.test(lower)) return Sheet;
+  if (/\.(jpe?g|png|webp)$/.test(lower)) return ImageIcon;
   return FileText;
 }
 
@@ -23,6 +28,12 @@ export function FileListTable() {
       queryClient.invalidateQueries({ queryKey: ["files"] });
     },
     onError: (err: Error) => toast.error(err.message || "Failed to delete file."),
+  });
+
+  const typeMutation = useMutation({
+    mutationFn: ({ name, docType }: { name: string; docType: DocType }) => setFileType(name, docType),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["files"] }),
+    onError: (err: Error) => toast.error(err.message || "Failed to change file type."),
   });
 
   if (isLoading) {
@@ -56,6 +67,21 @@ export function FileListTable() {
                 {(f.size / 1024).toFixed(1)} KB
               </span>
             </div>
+            <Select
+              value={f.doc_type}
+              onValueChange={(v) => v && typeMutation.mutate({ name: f.name, docType: v })}
+            >
+              <SelectTrigger size="sm" className="ml-auto shrink-0" aria-label={`Type of ${f.name}`}>
+                <SelectValue>{(v: DocType) => DOC_TYPE_LABELS[v]}</SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                {(Object.keys(DOC_TYPE_LABELS) as DocType[]).map((t) => (
+                  <SelectItem key={t} value={t}>
+                    {DOC_TYPE_LABELS[t]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             <Button
               variant="ghost"
               size="icon-sm"

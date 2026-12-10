@@ -1,6 +1,10 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  experimental: {
+    // Reading a scanned document can take minutes; the proxy default is 30 seconds.
+    proxyTimeout: 600_000,
+  },
   async rewrites() {
     return [
       {

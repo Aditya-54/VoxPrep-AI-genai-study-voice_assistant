@@ -85,10 +85,14 @@ class QuestionGenerator:
         results = coll.get(include=["metadatas"])
         metadatas = results.get("metadatas", [])
         
+        # Syllabuses and past papers describe the exam rather than teach, so never quiz from them
+        import db
+        excluded = {name for name, kind in db.get_doc_types().items() if kind != "notes"}
+
         # Group by source_file to treat each PDF filename as a primary topic
         topics = set()
         for meta in metadatas:
-            if "source_file" in meta:
+            if "source_file" in meta and meta["source_file"] not in excluded:
                 topics.add(meta["source_file"])
                 
         return list(topics)
@@ -124,8 +128,10 @@ class QuestionGenerator:
         if not topic_or_chapter:
             available_topics = self.get_available_topics()
             if not available_topics:
-                # If we cannot parse source files, we will query generally
-                topic_or_chapter = "general"
+                return {
+                    "status": "error",
+                    "message": "There are no study notes to quiz from yet. Please upload some in the Library."
+                }
             else:
                 # Weighted selection based on historical accuracy
                 import db

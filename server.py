@@ -1,5 +1,6 @@
 import os
 import shutil
+import tempfile
 import logging
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.responses import StreamingResponse
@@ -16,6 +17,7 @@ import doc_parser
 import question_gen
 import grader
 from llm import model_options
+from vision import DocumentError
 from routers import chat as chat_router
 from routers import quiz as quiz_router
 
@@ -160,6 +162,10 @@ class QueryRequest(BaseModel):
     session_id: int | None = None
 
 
+class DocTypeRequest(BaseModel):
+    doc_type: str
+
+
 class VagueRequest(BaseModel):
     question: str
     answer: str
@@ -175,25 +181,45 @@ def startup_event():
 
 
 # 1. FILE UPLOAD & MANAGEMENT
+def check_doc_type(doc_type: str):
+    if doc_type not in db.DOC_TYPES:
+        raise HTTPException(status_code=400, detail="Unknown document type.")
+
+
+# Declared with plain def so slow parsing runs in a worker thread and does not block the server
 @app.post("/api/upload")
-async def upload_file(file: UploadFile = File(...)):
-    ext = os.path.splitext(file.filename)[1].lower()
-    if ext not in [".pdf", ".docx", ".pptx"]:
-        raise HTTPException(status_code=400, detail="Unsupported file format. Please upload PDF, DOCX, or PPTX.")
-        
-    file_path = os.path.join(DATA_DIR, file.filename)
+def upload_file(file: UploadFile = File(...), doc_type: str = Form("notes")):
+    check_doc_type(doc_type)
+    filename = os.path.basename((file.filename or "").replace("\\", "/"))
+    ext = os.path.splitext(filename)[1].lower()
+    if ext not in doc_parser.SUPPORTED_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported file format. Please upload a PDF, Word, PowerPoint, Excel, CSV, text or image file."
+        )
+
     try:
-        with open(file_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-            
-        # Immediately run ingestion
-        num_chunks = index_file_in_chroma(file_path)
+        # Index a temporary copy first, so a file that cannot be read never replaces a good one
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_path = os.path.join(temp_dir, filename)
+            with open(temp_path, "wb") as buffer:
+                shutil.copyfileobj(file.file, buffer)
+
+            num_chunks = index_file_in_chroma(temp_path)
+            if num_chunks == 0:
+                raise DocumentError(f"No readable text was found in '{filename}'.")
+            shutil.copyfile(temp_path, os.path.join(DATA_DIR, filename))
+
+        db.set_doc_type(filename, doc_type)
         return {
             "status": "success",
-            "filename": file.filename,
+            "filename": filename,
+            "doc_type": doc_type,
             "chunks": num_chunks,
-            "message": f"Successfully uploaded and ingested '{file.filename}'."
+            "message": f"Successfully uploaded and ingested '{filename}'."
         }
+    except DocumentError as e:
+        raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:
         logger.error(f"Upload error: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to upload and index document: {str(e)}")
@@ -203,23 +229,35 @@ async def upload_file(file: UploadFile = File(...)):
 def get_files():
     """Returns lists of uploaded notes and documents."""
     files_list = []
+    doc_types = db.get_doc_types()
     for f in os.listdir(DATA_DIR):
         if os.path.isfile(os.path.join(DATA_DIR, f)):
             files_list.append({
                 "name": f,
-                "size": os.path.getsize(os.path.join(DATA_DIR, f))
+                "size": os.path.getsize(os.path.join(DATA_DIR, f)),
+                "doc_type": doc_types.get(f, "notes")
             })
     return files_list
+
+
+@app.patch("/api/files/{filename}")
+def set_file_type(filename: str, payload: DocTypeRequest):
+    check_doc_type(payload.doc_type)
+    if filename not in os.listdir(DATA_DIR):
+        raise HTTPException(status_code=404, detail="File not found.")
+    db.set_doc_type(filename, payload.doc_type)
+    return {"status": "success", "doc_type": payload.doc_type}
 
 
 @app.delete("/api/files/{filename}")
 def delete_file(filename: str):
     file_path = os.path.join(DATA_DIR, filename)
-    if not os.path.exists(file_path):
+    if filename not in os.listdir(DATA_DIR):
         raise HTTPException(status_code=404, detail="File not found.")
         
     try:
         os.remove(file_path)
+        db.delete_doc_type(filename)
         # Delete from Chroma index
         chroma_client = chromadb.PersistentClient(path=VECTOR_DB_DIR)
         collection = chroma_client.get_or_create_collection(COLLECTION_NAME)
