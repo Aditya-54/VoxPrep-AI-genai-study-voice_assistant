@@ -1,11 +1,14 @@
+import json
 import os
 import random
+import re
+import unicodedata
 import logging
 import numpy as np
 from dotenv import load_dotenv
 from sentence_transformers import SentenceTransformer
 import chromadb
-from groq import Groq
+from groq import BadRequestError, Groq, GroqError, RateLimitError
 
 from llm import DEFAULT_GROQ_MODEL, SHORT_ANSWER_MAX_TOKENS, model_options
 
@@ -21,6 +24,13 @@ load_dotenv(dotenv_path=os.path.join(script_dir, '.env'))
 VECTOR_DB_DIR = "vector_store"
 COLLECTION_NAME = "course_notes"
 EMBEDDING_MODEL_NAME = "all-MiniLM-L6-v2"
+
+# Markers that are dense in bibliographies and rare in teaching text
+REFERENCE_MARKER = re.compile(r"\[\d+\]|\bpp\.|\bvol\.|\bno\.|\bProc\.|\bet al\.|doi:", re.IGNORECASE)
+MAX_REFERENCE_DENSITY = 0.05  # markers per word; above this the chunk is a reference list
+MAX_NUMBER_DENSITY = 0.20     # share of words containing digits; above this it is mostly a table
+MIN_CHUNK_WORDS = 25
+RECENT_PAGE_LIMIT = 10
 
 
 class QuestionGenerator:
@@ -83,10 +93,10 @@ class QuestionGenerator:
                 
         return list(topics)
 
-    def generate_question(self, topic_or_chapter: str = None) -> dict:
+    def generate_question(self, topic_or_chapter: str | None = None) -> dict:
         """
-        Retrieves context chunks, queries Groq to generate a question,
-        runs a self-check, and returns a dictionary with the question and source info.
+        Picks a chunk of the material, asks Groq for a question with a supporting quote,
+        verifies that quote, and returns the question and source info.
         
         Returns:
             dict: {
@@ -136,46 +146,26 @@ class QuestionGenerator:
                 topic_or_chapter = random.choices(available_topics, weights=weights, k=1)[0]
                 logger.info(f"No topic specified. Selected topic: '{topic_or_chapter}' using weights: {list(zip(available_topics, [round(w, 2) for w in weights]))}")
 
-        # 1. Retrieve relevant chunks
-        logger.info(f"Querying vector database for topic: '{topic_or_chapter}'...")
-        query_emb = self.embedding_model.encode([topic_or_chapter]).tolist()
-        
-        # We query for slightly more chunks than we need so we can pick or have retries
-        n_results = min(5, coll.count())
-        
-        # Filter query by source_file if the topic corresponds to an existing file
-        where_filter = None
-        available_topics = self.get_available_topics()
-        if topic_or_chapter in available_topics:
-            where_filter = {"source_file": topic_or_chapter}
-            
-        results = coll.query(
-            query_embeddings=query_emb,
-            n_results=n_results,
-            where=where_filter
-        )
-        
-        documents = results.get("documents", [[]])[0]
-        metadatas = results.get("metadatas", [[]])[0]
-        
-        if not documents:
-            # Fallback to query without metadata filter
-            results = coll.query(
-                query_embeddings=query_emb,
-                n_results=n_results
-            )
+        # 1. Candidate chunks: every chunk of the chosen file, so the whole document gets
+        # covered. A free-text topic falls back to similarity search.
+        if topic_or_chapter in self.get_available_topics():
+            results = coll.get(where={"source_file": topic_or_chapter}, include=["documents", "metadatas"])
+            documents = results.get("documents", [])
+            metadatas = results.get("metadatas", [])
+        else:
+            query_emb = self.embedding_model.encode([topic_or_chapter]).tolist()
+            results = coll.query(query_embeddings=query_emb, n_results=min(15, coll.count()))
             documents = results.get("documents", [[]])[0]
             metadatas = results.get("metadatas", [[]])[0]
-            
+
         if not documents:
             return {
                 "status": "error",
                 "message": f"No content found for topic '{topic_or_chapter}' in the database."
             }
 
-        # 1b. Smarter chunk ordering: prefer pages with lower historical accuracy
-        # (or never-tested pages) over recently-tested/mastered pages within this topic.
-        chunk_order = self._weighted_chunk_order(metadatas)
+        # 1b. Weighted order: weak or untested pages first, tables and recent pages last.
+        chunk_order = self._weighted_chunk_order(documents, metadatas)
 
         # 1c. Recent-question avoidance: fetch recently asked questions for this topic so the
         # generation prompt can steer away from duplicates, and pre-embed them for a
@@ -188,87 +178,96 @@ class QuestionGenerator:
             recent_questions = []
         recent_embeddings = self.embedding_model.encode(recent_questions) if recent_questions else []
 
-        # 2. Iterate/retry to generate a question that passes the self-check
-        max_attempts = 3
-        for attempt in range(max_attempts):
-            # Select a chunk to base the question on, in weighted (weakest-first) order
-            chunk_idx = chunk_order[attempt % len(chunk_order)]
+        # 2. Try a few chunks until one yields a grounded, non-repeated question
+        fallback = None
+        for chunk_idx in chunk_order[:3]:
             selected_chunk = documents[chunk_idx]
             selected_meta = metadatas[chunk_idx]
 
-            logger.info(f"Generating question from chunk {chunk_idx + 1}/{len(documents)} (Attempt {attempt + 1}/{max_attempts})...")
+            try:
+                question, evidence = self._generate_grounded_question(
+                    selected_chunk, topic_or_chapter, recent_questions
+                )
+            except RateLimitError as e:
+                logger.error(f"Groq rate limit reached: {e}")
+                return {"status": "error", "message": "The AI usage limit has been reached. Please try again later."}
+            except (BadRequestError, ValueError) as e:
+                # Malformed JSON from the model: worth another try on a different chunk
+                logger.warning(f"Unusable question response: {e}")
+                # A rejected request (as opposed to bad JSON) will not succeed on retry
+                if isinstance(e, BadRequestError) and "json" not in str(e).lower():
+                    return {"status": "error", "message": "The AI service rejected the request. Check the backend log."}
+                continue
+            except GroqError as e:
+                logger.error(f"Error calling Groq API for question generation: {e}")
+                return {"status": "error", "message": "The AI service is unavailable right now. Please try again."}
 
-            question = self._call_llm_for_question(selected_chunk, topic_or_chapter, avoid_questions=recent_questions)
             if not question:
+                logger.info("Model found nothing worth asking in this chunk. Trying another...")
                 continue
 
-            # 3. Duplicate guard: reject near-identical rephrasing of a recently asked question
             if self._is_near_duplicate(question, recent_embeddings):
-                logger.warning("Generated question is a near-duplicate of a recently asked question. Retrying with another chunk...")
+                logger.info("Question is too close to a recent one. Trying another chunk...")
                 continue
 
-            # 4. Self-Check
-            passed, explanation = self._self_check_question(question, selected_chunk)
-
-            if passed:
-                logger.info("Question passed the self-check validation!")
-                return {
-                    "question": question,
-                    "source_chunk": selected_chunk,
-                    "source_metadata": selected_meta,
-                    "status": "success",
-                    "message": "Question generated and verified successfully."
-                }
-            else:
-                logger.warning(f"Question failed self-check: '{explanation}'. Retrying with another chunk...")
-                
-        # Fallback if no generated question passes the self-check
-        # We will use the last generated question but warn the user, or return error
-        if 'question' in locals() and question:
-            logger.warning("Could not generate a question that 100% passed the self-check. Returning best effort.")
-            return {
+            result = {
                 "question": question,
                 "source_chunk": selected_chunk,
                 "source_metadata": selected_meta,
                 "status": "success",
-                "message": "Question generated (warning: self-check verification failed or was incomplete)."
+                "message": "Question generated and verified successfully."
             }
-            
-        return {
+            if self._evidence_in_text(evidence, selected_chunk):
+                return result
+
+            logger.info("Supporting quote was not found in the source text. Trying another chunk...")
+            fallback = fallback or {
+                **result,
+                "message": "Question generated (warning: its supporting quote could not be verified)."
+            }
+
+        return fallback or {
             "status": "error",
-            "message": "Failed to generate a valid question after multiple attempts."
+            "message": "Could not find a good question this time. Please try again."
         }
 
-    def _weighted_chunk_order(self, metadatas: list[dict]) -> list[int]:
+    def _weighted_chunk_order(self, documents: list[str], metadatas: list[dict]) -> list[int]:
         """
-        Produces a priority order over candidate chunk indices, weighted so that pages
-        with lower historical accuracy (or never tested) are tried before pages the
-        student has already mastered. Pure retrieval/selection logic - no LLM calls.
+        Weighted shuffle of chunk indices. Weak or untested pages come first, while pages
+        asked about recently, tables and fragments come last. Reference lists are dropped
+        unless nothing else is left. No LLM calls.
         """
         import db as _db
         try:
             page_stats = {(s["source_file"], s["page_number"]): s["accuracy"] for s in _db.get_page_stats()}
+            recent_pages = {
+                (a["source_file"], a["page_number"]) for a in _db.get_all_attempts(limit=RECENT_PAGE_LIMIT)
+            }
         except Exception as e:
             logger.warning(f"Could not load page stats for weighted chunk selection: {e}")
-            page_stats = {}
+            page_stats, recent_pages = {}, set()
 
-        indices = list(range(len(metadatas)))
-        weights = []
-        for meta in metadatas:
+        candidates = []
+        for idx, (doc, meta) in enumerate(zip(documents, metadatas)):
+            words = doc.split()
+            if not words or len(REFERENCE_MARKER.findall(doc)) / len(words) >= MAX_REFERENCE_DENSITY:
+                continue
+
             key = (meta.get("source_file"), meta.get("page_number"))
-            acc = page_stats.get(key, 0.0)
-            weights.append(max(0.1, 1.0 - (acc / 100.0)))
+            weight = max(0.1, 1.0 - (page_stats.get(key, 0.0) / 100.0))
+            if key in recent_pages:
+                weight *= 0.3
+            number_density = sum(any(ch.isdigit() for ch in w) for w in words) / len(words)
+            if number_density >= MAX_NUMBER_DENSITY or len(words) < MIN_CHUNK_WORDS:
+                weight *= 0.1
+            candidates.append((idx, weight))
 
-        # Weighted shuffle without replacement: repeatedly draw from the remaining pool.
-        order = []
-        remaining_idx = indices[:]
-        remaining_w = weights[:]
-        while remaining_idx:
-            choice = random.choices(remaining_idx, weights=remaining_w, k=1)[0]
-            pos = remaining_idx.index(choice)
-            order.append(remaining_idx.pop(pos))
-            remaining_w.pop(pos)
-        return order
+        if not candidates:
+            candidates = [(idx, 1.0) for idx in range(len(documents))]
+
+        # Weighted shuffle without replacement: a larger weight tends to draw a larger key.
+        candidates.sort(key=lambda c: random.random() ** (1.0 / c[1]), reverse=True)
+        return [idx for idx, _ in candidates]
 
     def _is_near_duplicate(self, question: str, recent_embeddings, threshold: float = 0.92) -> bool:
         """
@@ -286,111 +285,68 @@ class QuestionGenerator:
                 return True
         return False
 
-    def _call_llm_for_question(self, context: str, topic: str, avoid_questions: list[str] = None) -> str:
-        """Helper to invoke Groq to generate a single question."""
+    def _generate_grounded_question(
+        self, context: str, topic: str, avoid_questions: list[str]
+    ) -> tuple[str, str]:
+        """
+        Asks the model for one question plus the exact quote that answers it, in a single
+        call. Returns (question, evidence), or ("", "") if the text has nothing worth asking.
+        """
         avoid_block = ""
         if avoid_questions:
             formatted = "\n".join(f'- "{q}"' for q in avoid_questions)
-            avoid_block = f"""
+            avoid_block = f"\nRecently asked questions (do not repeat or reword these):\n{formatted}\n"
 
-Recently Asked Questions (avoid repeating or closely rephrasing ANY of these):
-{formatted}"""
+        prompt = f"""You are an expert exam designer. Write ONE exam question that tests understanding of the text below.
 
-        prompt = f"""You are an expert exam designer.
-Your task is to generate ONE single, clear, and challenging study or exam question based strictly on the text provided below.
+Good questions ask why something happens, how something works, how two ideas differ, or what would follow if something changed.
 
-Guidelines:
-1. The question must focus strictly on the academic, conceptual, scientific, or technical course content.
-2. Do NOT generate questions about administrative details, syllabus structures, lecturer names, titles, designations, emails, course codes (e.g. CSET208), slide numbers, headers, footers, or bibliography citations.
-3. The question must be answerable using ONLY facts explicitly mentioned in the text.
-4. Do NOT use any external or general knowledge not contained in the text.
-5. Keep the question professional, concept-driven, and educational.
-6. Output ONLY the question text. Do not add any conversational filler, intro, or markdown formatting (like "Question:").
-7. The question must be meaningfully different from any question listed below under "Recently Asked Questions" - do not just reword them.
+Rules:
+1. The question must be fully answerable using ONLY the text. Do not use outside knowledge.
+2. Never ask the student to recall counts, measurements, table values, dates, dataset sizes or equipment models.
+3. Never ask about authors, lecturers, course codes, page headers, figure or table numbers, or references.
+4. The question must make sense to a student who cannot see the text. Do not write "according to the text" or "in the passage".
+5. Ask one thing only, in at most 35 words, in plain language that is easy to understand when read aloud.
+6. If the text is mostly references, tables, or too garbled to ask a good question, set "usable" to false.
 
-Context Text:
+Topic: {topic}
+{avoid_block}
+Text:
 \"\"\"
 {context}
 \"\"\"
 
-Topic context: {topic}{avoid_block}
+Output ONLY a JSON object:
+{{
+  "usable": true or false,
+  "question": "the question, or an empty string",
+  "evidence": "one sentence copied exactly from the text that answers the question, or an empty string"
+}}"""
 
-Generate the question:"""
+        response = self.groq_client.chat.completions.create(
+            model=self.model_name,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.7,
+            max_tokens=SHORT_ANSWER_MAX_TOKENS,
+            response_format={"type": "json_object"},
+            **model_options(self.model_name)
+        )
+        data = json.loads(response.choices[0].message.content or "")
+        if not isinstance(data, dict) or data.get("usable") is not True:
+            return "", ""
+        return str(data.get("question") or "").strip(), str(data.get("evidence") or "").strip()
 
-        try:
-            response = self.groq_client.chat.completions.create(
-                model=self.model_name,
-                messages=[{"role": "user", "content": prompt}],
-                temperature=0.7,
-                max_tokens=SHORT_ANSWER_MAX_TOKENS,
-                **model_options(self.model_name)
-            )
-            question = response.choices[0].message.content.strip()
-            # Strip outer quotes if the model wrapped it
-            if question.startswith('"') and question.endswith('"'):
-                question = question[1:-1].strip()
-            return question
-        except Exception as e:
-            logger.error(f"Error calling Groq API for question generation: {e}")
-            return ""
+    @staticmethod
+    def _evidence_in_text(evidence: str, context: str) -> bool:
+        """Checks that the quoted evidence really appears in the source text."""
+        def normalize(text: str) -> str:
+            # NFKC expands PDF ligatures; dropping punctuation ignores quote/hyphen variants
+            return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", text)).lower()
 
-    def _self_check_question(self, question: str, context: str) -> tuple[bool, str]:
-        """
-        Runs a self-check prompting Groq:
-        'Is this question answerable using only the following text? Answer yes/no and why.'
-        """
-        prompt = f"""You are a strict quality control auditor for an education system.
-Your job is to verify if an exam question:
-1. Can be fully and accurately answered using ONLY the provided context text.
-2. Is strictly conceptual/academic and does NOT ask about administrative details, lecturer names, designations, course codes, or slide metadata.
-
-Context Text:
-\"\"\"
-{context}
-\"\"\"
-
-Exam Question:
-{question}
-
-Instructions:
-1. If the question requires external information or assumptions not in the text, you must say NO.
-2. If the question asks about lecturer names, designations, administrative headers, slide numbers, or course codes, you must say NO.
-3. Only say YES if the question is academic/conceptual and 100% answerable from the text.
-4. Respond in this exact format:
-VERDICT: [YES or NO]
-REASON: [Brief explanation of why it is or isn't acceptable]
-
-Your audit response:"""
-
-        try:
-            response = self.groq_client.chat.completions.create(
-                model=self.model_name,
-                messages=[{"role": "user", "content": prompt}],
-                temperature=0.1,  # Low temperature for deterministic evaluation
-                max_tokens=SHORT_ANSWER_MAX_TOKENS,
-                **model_options(self.model_name)
-            )
-            result_text = response.choices[0].message.content.strip()
-            
-            # Parse the response
-            verdict = "NO"
-            reason = "Failed to parse self-check response."
-            
-            for line in result_text.split('\n'):
-                if line.upper().startswith("VERDICT:"):
-                    verdict = line.split(":", 1)[1].strip().upper()
-                elif line.upper().startswith("REASON:"):
-                    reason = line.split(":", 1)[1].strip()
-                    
-            if "YES" in verdict:
-                return True, reason
-            else:
-                return False, reason
-                
-        except Exception as e:
-            logger.error(f"Error calling Groq API for self-check: {e}")
-            # If the self-check fails due to network/API error, we assume pass to not block the user, but log warning
-            return True, f"Self-check error: {e}"
+        # The model may shorten a quote with an ellipsis, so check each piece
+        pieces = [p for p in (normalize(x) for x in re.split(r"\.\.\.|\u2026", evidence)) if p]
+        source = normalize(context)
+        return sum(len(p) for p in pieces) >= 15 and all(p in source for p in pieces)
 
 
 # Quick test interface

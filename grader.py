@@ -15,6 +15,8 @@ logger = logging.getLogger(__name__)
 script_dir = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(dotenv_path=os.path.join(script_dir, '.env'))
 
+VERDICTS = ("Correct", "Partially Correct", "Incorrect")
+
 
 class AnswerGrader:
     def __init__(self):
@@ -97,12 +99,14 @@ Grade the student's answer and output ONLY the JSON:"""
                 model=self.model_name,
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.2, # Lower temperature for objective grading
-                response_format={"type": "json_object"} if "llama3" in self.model_name or "llama-3" in self.model_name or "mixtral" in self.model_name else None,
+                response_format={"type": "json_object"},
                 **model_options(self.model_name)
             )
             
             response_text = response.choices[0].message.content.strip()
             result = self._parse_json_response(response_text)
+            if result.get("verdict") not in VERDICTS:
+                raise ValueError(f"Unrecognised verdict: {result.get('verdict')!r}")
             
             # Append file citation metadata to the cited source string for clear UI output
             citation_suffix = f" (Source: {source_file}, Page: {page_num})"
@@ -119,7 +123,7 @@ Grade the student's answer and output ONLY the JSON:"""
             return {
                 "status": "error",
                 "verdict": "Incorrect",
-                "explanation": f"Grading failed due to an error: {str(e)}",
+                "explanation": "The AI could not grade this answer. Please try again.",
                 "cited_source": f"Unavailable (Source: {source_file}, Page: {page_num})"
             }
 
@@ -149,7 +153,7 @@ Grade the student's answer and output ONLY the JSON:"""
                 
         # Fallback to manual parsing using simple regex
         logger.warning("Failed to parse LLM grading response as JSON. Falling back to regex extraction.")
-        verdict = "Incorrect"
+        verdict = None  # rejected by grade_answer rather than counted as a wrong answer
         explanation = "Could not parse LLM output."
         cited_source = ""
         

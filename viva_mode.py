@@ -137,6 +137,10 @@ Response:"""
         print("\nGrading your answer...")
         grade_res = self.grader.grade_answer(res, final_answer)
         
+        if grade_res.get("status") != "success":
+            print(f"\n[Error] {grade_res.get('explanation')}")
+            return
+
         verdict = grade_res.get("verdict", "Incorrect")
         explanation = grade_res.get("explanation", "Could not compile explanation.")
         citation = grade_res.get("cited_source", "No citation generated.")

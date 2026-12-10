@@ -42,11 +42,17 @@ export default function ActiveStudySessionPage() {
     error,
     generateQuestion,
     submitAnswer,
+    ungradedAnswer,
+    retryGrading,
   } = useQuizSession(sessionId, mode, session?.topic);
 
   const recorder = useVoiceRecorder();
   const { isSpeaking, speak, rate, setRate } = useAudioPlayback();
   const [textAnswer, setTextAnswer] = useState("");
+  const [preferTyping, setPreferTyping] = useState(false);
+  const isBusy = isGrading || isCheckingVague;
+  // Offer typing automatically when the microphone or transcription fails.
+  const isTyping = mode === "text" || preferTyping || recorder.error !== null;
   const lastSpokenRef = useRef<string | null>(null);
 
   // Auto-speak the question (and any follow-up) when in viva mode.
@@ -77,12 +83,14 @@ export default function ActiveStudySessionPage() {
     }
   }
 
-  function handleTextSubmit() {
+  async function handleTextSubmit() {
     if (!textAnswer.trim()) {
       toast.error("Please type an answer first.");
       return;
     }
-    submitAnswer(textAnswer.trim());
+    await submitAnswer(textAnswer.trim());
+    // Leave the box empty for a possible viva follow-up.
+    if (mode === "viva") setTextAnswer("");
   }
 
   function handleNextQuestion() {
@@ -180,31 +188,60 @@ export default function ActiveStudySessionPage() {
             {!feedback && (
               <Card>
                 <CardContent className="py-5">
-                  {mode === "text" ? (
+                  {ungradedAnswer !== null ? (
+                    <div className="flex flex-col items-center gap-3 py-4 text-center">
+                      <p className="text-sm text-muted-foreground">
+                        Your answer wasn&apos;t graded, so it hasn&apos;t been counted.
+                      </p>
+                      <Button onClick={retryGrading}>Try grading again</Button>
+                    </div>
+                  ) : isTyping ? (
                     <div className="flex flex-col gap-3">
+                      {mode === "viva" && recorder.error && (
+                        <p className="text-sm text-destructive">{recorder.error}</p>
+                      )}
                       <Textarea
-                        placeholder="Type your detailed answer here..."
+                        placeholder={followUp ? "Type your clarification here..." : "Type your detailed answer here..."}
                         value={textAnswer}
                         onChange={(e) => setTextAnswer(e.target.value)}
                         className="min-h-32"
-                        disabled={isGrading}
+                        disabled={isBusy}
                       />
-                      <Button onClick={handleTextSubmit} disabled={isGrading} className="gap-2 self-end">
-                        {isGrading && <Loader2 className="size-4 animate-spin" />}
-                        {isGrading ? "Grading..." : "Submit Answer"}
-                      </Button>
+                      <div className="flex items-center justify-end gap-2">
+                        {mode === "viva" && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="gap-1.5"
+                            disabled={isBusy}
+                            onClick={() => {
+                              setPreferTyping(false);
+                              recorder.start();
+                            }}
+                          >
+                            <Mic className="size-4" /> Speak instead
+                          </Button>
+                        )}
+                        <Button onClick={handleTextSubmit} disabled={isBusy} className="gap-2">
+                          {isBusy && <Loader2 className="size-4 animate-spin" />}
+                          {isBusy ? "Grading..." : "Submit Answer"}
+                        </Button>
+                      </div>
                     </div>
                   ) : (
-                    <VoiceRecorderButton
-                      state={
-                        isCheckingVague || isGrading
-                          ? "transcribing"
-                          : recorder.state
-                      }
-                      seconds={recorder.seconds}
-                      onStart={recorder.start}
-                      onStop={handleVivaStop}
-                    />
+                    <div className="flex flex-col items-center">
+                      <VoiceRecorderButton
+                        state={isBusy ? "transcribing" : recorder.state}
+                        seconds={recorder.seconds}
+                        onStart={recorder.start}
+                        onStop={handleVivaStop}
+                      />
+                      {recorder.state === "idle" && !isBusy && (
+                        <Button variant="ghost" size="sm" className="gap-1.5" onClick={() => setPreferTyping(true)}>
+                          <Type className="size-4" /> Type instead
+                        </Button>
+                      )}
+                    </div>
                   )}
                 </CardContent>
               </Card>

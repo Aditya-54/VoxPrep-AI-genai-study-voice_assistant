@@ -16,6 +16,8 @@ export function useQuizSession(sessionId: number, mode: QuizMode, topic?: string
   const [followUp, setFollowUp] = useState<string | null>(null);
   const [originalAnswer, setOriginalAnswer] = useState("");
   const [error, setError] = useState<string | null>(null);
+  // Answer whose grading failed, kept so the student can retry without repeating it.
+  const [ungradedAnswer, setUngradedAnswer] = useState<string | null>(null);
 
   const generateQuestion = useCallback(async () => {
     setIsGenerating(true);
@@ -23,6 +25,7 @@ export function useQuizSession(sessionId: number, mode: QuizMode, topic?: string
     setFeedback(null);
     setFollowUp(null);
     setOriginalAnswer("");
+    setUngradedAnswer(null);
     try {
       const res = await getQuestion(topic ?? undefined);
       if (res.status === "success") {
@@ -42,12 +45,20 @@ export function useQuizSession(sessionId: number, mode: QuizMode, topic?: string
     async (finalAnswer: string) => {
       if (!activeQuestion) return;
       setIsGrading(true);
+      setError(null);
+      setUngradedAnswer(null);
       try {
         const result = await gradeAnswer(activeQuestion, finalAnswer, sessionId);
+        if (result.status !== "success") {
+          setUngradedAnswer(finalAnswer);
+          setError(result.explanation);
+          return;
+        }
         setFeedback(result);
         queryClient.invalidateQueries({ queryKey: ["quiz-session", sessionId] });
         queryClient.invalidateQueries({ queryKey: ["stats"] });
       } catch (e) {
+        setUngradedAnswer(finalAnswer);
         setError(e instanceof Error ? e.message : "Failed to grade answer.");
       } finally {
         setIsGrading(false);
@@ -99,6 +110,10 @@ export function useQuizSession(sessionId: number, mode: QuizMode, topic?: string
     [mode, submitVivaAnswer, submitTextAnswer]
   );
 
+  const retryGrading = useCallback(async () => {
+    if (ungradedAnswer !== null) await finalizeGrade(ungradedAnswer);
+  }, [ungradedAnswer, finalizeGrade]);
+
   return {
     activeQuestion,
     feedback,
@@ -109,5 +124,7 @@ export function useQuizSession(sessionId: number, mode: QuizMode, topic?: string
     error,
     generateQuestion,
     submitAnswer,
+    ungradedAnswer,
+    retryGrading,
   };
 }
